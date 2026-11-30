@@ -1,0 +1,35 @@
+# Продакшен-веб-сервер (docker-compose.prod.yml). Сертификат Let's Encrypt
+# Caddy получает и продлевает сам, нужен только домен, указывающий на сервер.
+{$APP_DOMAIN} {
+	root * /var/www/html/public
+	encode zstd gzip
+
+	# вложение не больше 5 MB (CommentAttachment) + поля формы
+	request_body {
+		max_size 8MB
+	}
+
+	# скрытые файлы (.env, .git ...) не отдаём; ACME-проверки Caddy обрабатывает до этих правил
+	@hidden path_regexp hidden /\.
+	respond @hidden 404
+
+	# WebSocket Reverb: wss://домен/app/{key}
+	handle /app/* {
+		reverse_proxy reverb:8080
+	}
+
+	# Загруженные пользователями файлы: только статика, без угадывания типа,
+	# CSP sandbox, чтобы скрипты не выполнились, даже если файл откроют как документ.
+	handle /storage/* {
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
+		file_server
+	}
+
+	handle {
+		php_fastcgi app:9000 {
+			read_timeout 120s
+		}
+		file_server
+	}
+}
