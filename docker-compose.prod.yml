@@ -1,0 +1,157 @@
+# Продакшен: один сервер (Oracle Cloud ARM / любой VPS), запуск через ./deploy.sh.
+# Отличия от docker-compose.yml:
+#  - снаружи открыт только Caddy (80/443, HTTPS-сертификат получает сам);
+#  - нет Vite dev-сервера (фронтенд собирается в public/build), phpMyAdmin
+#    и портов RabbitMQ UI / Reverb / Elasticsearch;
+#  - Caddy отдаёт PHP через php-fpm и проксирует WebSocket /app/* в Reverb;
+#  - логи контейнеров ограничены по размеру, чтобы не забить диск.
+name: dzencode
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-php: &php
+  <<: *logging
+  build:
+    context: ./docker/php
+    args:
+      UID: ${UID:-1000}
+      GID: ${GID:-1000}
+  image: dzencode-php:8.4
+  working_dir: /var/www/html
+  volumes:
+    - ./:/var/www/html
+  restart: unless-stopped
+  networks: [app]
+  depends_on:
+    mysql:    { condition: service_healthy }
+    redis:    { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+
+services:
+  # PHP-FPM
+  app:
+    <<: *php
+
+  # Рассылка событий в WebSocket (CommentCreated -> Reverb)
+  queue:
+    <<: *php
+    command: sh -c "php artisan rabbitmq:setup && php artisan rabbitmq:consume rabbitmq --queue=broadcasts --sleep=0.1 --tries=3 --max-time=3600"
+
+  # Остальные задачи (очередь default)
+  queue-default:
+    <<: *php
+    command: sh -c "php artisan rabbitmq:setup && php artisan rabbitmq:consume rabbitmq --queue=default --sleep=0.1 --tries=3 --max-time=3600"
+
+  # WebSocket-сервер. Наружу не публикуется: браузер ходит через Caddy (wss://домен/app/...)
+  reverb:
+    <<: *php
+    command: php artisan reverb:start --host=0.0.0.0 --port=8080
+
+  pulse:
+    <<: *php
+    command: php artisan pulse:check
+
+  # Веб-сервер + HTTPS (Let's Encrypt). Заменяет nginx из dev-сборки.
+  caddy:
+    <<: *logging
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Укажите APP_DOMAIN в .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./:/var/www/html:ro
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [app, reverb]
+    networks: [app]
+
+  mysql:
+    <<: *logging
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_DATABASE}
+      MYSQL_USER: ${DB_USERNAME}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Укажите DB_ROOT_PASSWORD в .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [app]
+
+  redis:
+    <<: *logging
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [app]
+
+  rabbitmq:
+    <<: *logging
+    image: rabbitmq:4-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
+    # UI (15672) наружу не открыт. Посмотреть: ssh -L 15672:localhost:15672 ...
+    # и временно добавить ports: ["127.0.0.1:15672:15672"]
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    networks: [app]
+
+  # Порт 9200 доступен только внутри docker-сети, поэтому security выключен.
+  elasticsearch:
+    <<: *logging
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION:-8.12.0}
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    mem_limit: 1g
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+    networks: [app]
+
+networks:
+  app:
+
+volumes:
+  mysql-data:
+  redis-data:
+  rabbitmq-data:
+  es-data:
+  caddy-data:
+  caddy-config:
