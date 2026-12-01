@@ -84,8 +84,10 @@ services:
       MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Укажите DB_ROOT_PASSWORD в .env}
     volumes:
       - mysql-data:/var/lib/mysql
+    # Проверка по TCP, а не через сокет: при первом запуске образ поднимает временный
+    # сервер без сети (port: 0), и проверка через сокет сказала бы «healthy» слишком рано.
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -p$$MYSQL_ROOT_PASSWORD"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -P 3306 -uroot -p$$MYSQL_ROOT_PASSWORD"]
       interval: 5s
       timeout: 5s
       retries: 30

@@ -19,9 +19,17 @@ done
 
 COMPOSE=(docker compose -f docker-compose.prod.yml)
 
+# Пользователь в PHP-контейнере = владелец файлов проекта на сервере, иначе
+# composer не создаст vendor/, а Laravel не запишет storage/ (на Oracle у ubuntu UID 1001).
+# Переменные окружения для docker compose важнее значений UID/GID из .env.
+export UID
+GID=$(id -g)
+export GID
+
 [[ -f .env ]] || { echo "Нет .env: cp .env.prod.example .env и заполните CHANGE_ME"; exit 1; }
-if grep -q 'CHANGE_ME' .env; then
-    echo "В .env остались CHANGE_ME:"; grep -n 'CHANGE_ME' .env; exit 1
+# строки-комментарии (# ...) не проверяем: в шапке шаблона тоже написано CHANGE_ME
+if grep -qE '^[^#]*CHANGE_ME' .env; then
+    echo "В .env остались CHANGE_ME:"; grep -nE '^[^#]*CHANGE_ME' .env; exit 1
 fi
 
 (( PULL )) && git pull --ff-only
