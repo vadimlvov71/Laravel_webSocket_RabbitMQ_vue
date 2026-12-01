@@ -3,6 +3,7 @@ import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } 
 import axios from 'axios';
 import { shrinkImage } from '../imageResize';
 import { fade } from '../transitions';
+import CommentPreview from './CommentPreview.vue';
 
 const props = defineProps({ replyTo: { type: Object, default: null } });
 const emit = defineEmits(['created']);
@@ -214,6 +215,74 @@ function wrap(tag) {
     });
 }
 
+// ---------- предпросмотр ----------
+// Текст очищает сервер (POST /comments/preview, тот же CommentSanitizer, что при
+// сохранении): правила в одном месте, и в v-html попадает только очищенный HTML.
+// Пока предпросмотр открыт, он обновляется при наборе с задержкой.
+const PREVIEW_DELAY_MS = 400;
+const previewOn = ref(false);
+const previewHtml = ref('');
+const previewLoading = ref(false);
+let previewTimer = null;
+let previewAbort = null;
+
+async function loadPreview() {
+    clearTimeout(previewTimer);
+    previewAbort?.abort(); // ответ на старый текст уже не нужен
+
+    const text = form.text;
+    if (!text.trim()) {
+        previewHtml.value = '';
+        previewLoading.value = false;
+        return;
+    }
+    // явную ошибку разметки показываем сразу, без запроса; последний удачный вид остаётся
+    const err = markupError(text);
+    if (err) {
+        errors.text = err;
+        previewLoading.value = false;
+        return;
+    }
+
+    const ctrl = new AbortController();
+    previewAbort = ctrl;
+    previewLoading.value = true;
+    try {
+        const { data } = await axios.post('/comments/preview', { text }, { signal: ctrl.signal });
+        previewHtml.value = data.text;
+        delete errors.text;
+    } catch (e) {
+        if (axios.isCancel(e)) return;
+        if (e.response?.status === 422) errors.text = e.response.data.errors?.text?.[0] ?? 'Invalid text.';
+        else if (e.response?.status === 429) errors.form = 'Too many requests. Please wait a minute.';
+        else errors.form = 'Preview is unavailable. You can still submit the comment.';
+    } finally {
+        if (previewAbort === ctrl) previewLoading.value = false;
+    }
+}
+
+function togglePreview() {
+    previewOn.value = !previewOn.value;
+    if (previewOn.value) loadPreview();
+    else stopPreview();
+}
+
+function stopPreview() {
+    clearTimeout(previewTimer);
+    previewAbort?.abort();
+    previewOn.value = false;
+    previewLoading.value = false;
+    previewHtml.value = '';
+}
+
+watch(() => form.text, () => {
+    if (!previewOn.value) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(loadPreview, PREVIEW_DELAY_MS);
+});
+
+onBeforeUnmount(stopPreview);
+
 // ---------- отправка ----------
 async function submit() {
     // Enter в поле отправляет форму, даже когда кнопка заблокирована
@@ -237,6 +306,7 @@ async function submit() {
                 ? (e) => { if (e.total) uploadPercent.value = Math.min(100, Math.round((e.loaded * 100) / e.total)); }
                 : undefined,
         });
+        stopPreview();
         Object.assign(form, blank());
         clearFile();
         clearErrors();
@@ -342,6 +412,12 @@ const input = 'mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm f
             <span v-if="errors.captcha" class="text-xs text-red-600">{{ errors.captcha }}</span>
         </div>
 
+        <Transition v-bind="fade">
+            <CommentPreview v-if="previewOn" id="comment-preview" :form="form" :html="previewHtml"
+                            :loading="previewLoading" :image-url="showPreview ? previewUrl : ''"
+                            :text-head="showPreview ? previewText : ''" :file-name="file?.name ?? ''" />
+        </Transition>
+
         <p v-if="errors.form" role="alert" class="text-sm text-red-600">{{ errors.form }}</p>
 
         <div v-if="uploadPercent !== null" class="space-y-1">
@@ -358,9 +434,16 @@ const input = 'mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm f
                      :style="{ width: `${uploadPercent}%` }"></div>
             </div>
         </div>
-        <button type="submit" :disabled="submitting || processing"
-                class="rounded-md bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50">
-            {{ submitting ? (uploadPhase ?? 'Sending…') : 'Submit' }}
-        </button>
+        <div class="flex flex-wrap gap-2">
+            <button type="button" :aria-expanded="previewOn" aria-controls="comment-preview"
+                    class="rounded-md border border-gray-300 bg-white px-5 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    @click="togglePreview">
+                {{ previewOn ? 'Hide preview' : 'Preview' }}
+            </button>
+            <button type="submit" :disabled="submitting || processing"
+                    class="rounded-md bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50">
+                {{ submitting ? (uploadPhase ?? 'Sending…') : 'Submit' }}
+            </button>
+        </div>
     </form>
 </template>
