@@ -4,9 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\SearchUnavailableException;
 use App\Http\Requests\ListCommentsRequest;
+use App\Http\Requests\PreviewCommentRequest;
 use App\Http\Requests\SearchCommentsRequest;
 use App\Http\Requests\StoreCommentRequest;
 use App\Models\Comment;
+use App\Services\CommentSanitizer;
 use App\Services\CommentSearch;
 use App\Services\CommentService;
 use Illuminate\Http\JsonResponse;
@@ -58,6 +60,18 @@ class CommentController extends Controller
 
             return response()->json(['message' => 'Search is temporarily unavailable.'], 503);
         }
+    }
+
+    /**
+     * Предпросмотр: текст после той же очистки, что при сохранении. Ничего не сохраняет.
+     * Очистка на сервере, а не в браузере, чтобы правила были в одном месте
+     * и в v-html попадал только HTML, прошедший CommentSanitizer.
+     *
+     * Формат ответа: {text} — очищенный HTML; 422 с ошибкой у поля text.
+     */
+    public function preview(PreviewCommentRequest $request): JsonResponse
+    {
+        return response()->json(['text' => CommentSanitizer::sanitize($request->validated('text'))]);
     }
 
     /** Сохраняет комментарий или ответ на комментарий. */

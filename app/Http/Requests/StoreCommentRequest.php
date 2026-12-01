@@ -24,12 +24,23 @@ class StoreCommentRequest extends FormRequest
             'user_name' => ['required', 'string', 'max:64', 'regex:/^(?=(?:[^A-Za-z]*[A-Za-z]){2})[A-Za-z0-9_-]+$/'],
             'email'     => ['required', 'email:rfc', 'max:255'],
             'home_page' => ['nullable', 'url:http,https', 'max:255'],
-            'text'      => ['required', 'string', 'max:5000', new ValidCommentMarkup()],
+            'text'      => self::textRules(),
             'parent_id' => ['nullable', 'integer', 'exists:comments,id'],
             // тип по имени и содержимому проверяет CommentAttachment
             'attachment' => ['nullable', 'file', new CommentAttachment()],
             'captcha'   => ['required', 'string', new Recaptcha()],
         ];
+    }
+
+    /**
+     * Правила для текста комментария. Общие с предпросмотром (PreviewCommentRequest):
+     * предпросмотр должен отклонять ровно то же, что отклонит отправка.
+     *
+     * @return array<int, mixed>
+     */
+    public static function textRules(): array
+    {
+        return ['required', 'string', 'max:5000', new ValidCommentMarkup()];
     }
 
     public function messages(): array
